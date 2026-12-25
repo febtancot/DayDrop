@@ -136,6 +136,12 @@ struct FileCandidateScanner {
         )
     }
 
+    /// An unfinished browser download keeps its inode when it is renamed to its
+    /// final name, so its identity must not be treated as an existing file.
+    func isUnfinishedDownload(_ snapshot: TopLevelFileSnapshot) -> Bool {
+        policy.temporarySuffix(of: snapshot.fileName) != nil
+    }
+
     /// Advisory locks are cooperative. A failed acquisition proves the file is
     /// currently locked; a successful acquisition is combined with suffix and
     /// size-stability checks before a move is attempted.

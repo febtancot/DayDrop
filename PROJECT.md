@@ -2,7 +2,9 @@
 
 ## Current status
 
-DayDrop 1.4.0 (build 12) is published and installed locally as a Developer ID-signed, notarized universal app. It adds ZIP/RAR/RAR5/7z extracted-folder recognition and intact moves while preserving delay/pause behavior. The release passed 167 tests, strict concurrency/source-warnings checks, Release static analysis, universal build, signing/entitlement checks, Apple notarization, stapling, Gatekeeper assessment, signed feed generation, and complete-package hash checks on both the Pages deployment and production domain. The installed version/build and executable hash match the release package. Actual extraction-utility trials, direct Sparkle UI installation, real overnight/wake behavior, minimum-OS runtime compatibility, broader visual acceptance, and large-tree performance remain open.
+DayDrop 1.4.1 (build 13) is installed locally as a Developer ID-signed, notarized universal app and has not been published. It is a reliability release that passed 184 tests, strict concurrency/source-warnings checks, Release static analysis, notarization, stapling, and Gatekeeper assessment.
+
+DayDrop 1.4.0 (build 12) remains the published version. It adds ZIP/RAR/RAR5/7z extracted-folder recognition and intact moves while preserving delay/pause behavior. The release passed 167 tests, strict concurrency/source-warnings checks, Release static analysis, universal build, signing/entitlement checks, Apple notarization, stapling, Gatekeeper assessment, signed feed generation, and complete-package hash checks on both the Pages deployment and production domain. Actual extraction-utility trials, direct Sparkle UI installation, real overnight/wake behavior, minimum-OS runtime compatibility, broader visual acceptance, and large-tree performance remain open.
 
 - Native macOS 13+ menu-bar app and first-run onboarding.
 - Security-scoped Downloads-folder authorization with no direct-path fallback.
@@ -20,6 +22,8 @@ DayDrop 1.4.0 (build 12) is published and installed locally as a Developer ID-si
 - npm development automation for build, test, recoverable `/Applications` replacement, signature verification, and installed-path launch.
 
 ## Current focus
+
+Version 1.4.1 fixes ten review findings in day-folder ownership recovery, startup baselines, descriptor use, retry history, bookmark renewal, event-monitor teardown, archive read limits, Unicode search, CSV export, and partial index scans. Stale-bookmark renewal is tested only with simulated bookmarks, and the monitor-teardown crash was not reproduced before its fix. Publishing the website and update feed is the remaining release step.
 
 Version 1.4.0 ships conservative extracted-folder recognition and intact directory moves, archive lookup after the source has been organized, ten-second stabilization, final tree/identity/lock checks, collision handling, manual/deep protection, and Settings control. RAR volume flags are rejected explicitly because a first-volume fixture showed that the system library could otherwise return a partial manifest. The October 6 release passed all 167 tests and was published and installed from its notarized DMG. Real extraction-application compatibility remains distinct from fixture/controller evidence.
 
@@ -47,9 +51,9 @@ Complete visual and signed real-Mac acceptance against the notarized distributio
 1. Native project and tested date/path core — complete.
 2. Authorization, monitoring, move/migration engine, history, and notifications — implemented.
 3. Menu-bar and first-run UI — implemented and iterated from user screenshots; systematic visual/VoiceOver/minimum-OS acceptance remains pending.
-4. Automated verification — current source passes 167 tests, strict concurrency/source-warnings checks, Release static analysis, and an `arm64` + `x86_64` universal Release build. The 1.4.0 artifact also includes extracted-folder recognition and intact moves.
+4. Automated verification — current source passes 184 tests, strict concurrency/source-warnings checks, Release static analysis, and an `arm64` + `x86_64` universal Release build. The 1.4.0 artifact also includes extracted-folder recognition and intact moves.
 5. Development installation — `npm run mac` builds, safely replaces `/Applications/DayDrop.app`, verifies, and launches the arm64 Debug app; complete.
-6. Distribution packaging — DayDrop 1.4.0 universal Developer ID DMG, notarization, stapling, Gatekeeper, signed feed/release notes, Pages publication, production hash verification, and direct local DMG installation complete. Direct Sparkle UI installation remains pending.
+6. Distribution packaging — DayDrop 1.4.0 universal Developer ID DMG, notarization, stapling, Gatekeeper, signed feed/release notes, Pages publication, production hash verification, and direct local DMG installation complete. Direct Sparkle UI installation remains pending. DayDrop 1.4.1 DMG, notarization, stapling, Gatekeeper, and local installation complete; its feed and Pages publication are pending.
 
 ## Risks and dependencies
 
@@ -71,7 +75,7 @@ Complete visual and signed real-Mac acceptance against the notarized distributio
 ## Next actions
 
 - Confirm the production bundle identifier, signing identity ownership, and distribution channel.
-- Run the remaining release acceptance against `dist/DayDrop-1.4.0.dmg`; do not substitute the installed Debug app as release-package evidence.
+- Run the remaining release acceptance against `dist/DayDrop-1.4.1.dmg`; do not substitute the installed Debug app as release-package evidence.
 - Run `ACCEPTANCE.md` signed-app checks in Safari, Chrome, Edge, and Firefox.
 - Perform a focused visual pass for the compact toggle states, today-module hit targets, Settings navigation, and onboarding scrolling.
 - Run a signed compatibility pass on the minimum supported macOS 13 Ventura runtime.

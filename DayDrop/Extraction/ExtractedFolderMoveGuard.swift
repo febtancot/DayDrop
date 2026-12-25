@@ -5,7 +5,14 @@ import Foundation
 /// Non-cooperating writers remain subject to the same filesystem-observation
 /// limitation as ordinary downloads; a quiet window is not a universal completion API.
 final class ExtractedFolderMoveGuard {
-    static let maximumEntries = 2_048
+    /// One descriptor is held per entry, so the limit also has to fit the process
+    /// limit with room left for candidate monitors, databases and scans.
+    static var maximumEntries: Int { maximumEntries(descriptorLimit: ProcessDescriptorLimit.current) }
+
+    static func maximumEntries(descriptorLimit: Int) -> Int {
+        min(2_048, max(0, descriptorLimit - 192))
+    }
+
     private var descriptors: [Int32] = []
 
     init(evidence: ExtractedFolderEvidence, rootURL: URL) throws {

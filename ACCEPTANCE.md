@@ -85,7 +85,7 @@ September 30 evidence: 167 tests passed with strict concurrency and Swift warnin
 | FI-02 | Packages are one item and symbolic links are never followed | Package/symlink recursive scanner tests | Automated pass |
 | FI-03 | Rename, move, modification, new copy/discovery, and unavailable transitions reconcile transactionally | SQLite reconciliation and change-log tests | Automated pass |
 | FI-04 | Copy provenance and delete-vs-move-out are not guessed; hard-link ambiguity cannot become a false move | Ambiguous identity regression test and domain/source audit | Automated boundary pass |
-| FI-05 | First scan is a quiet baseline; later startup scans recover offline changes; incomplete scans preserve the prior complete index | Store baseline/restart tests and scanner fail-closed audit; process-offline manual test required | Automated/static pass; manual pending |
+| FI-05 | First scan is a quiet baseline; later startup scans recover offline changes; unreadable items keep their prior records and a root failure preserves the prior complete index | Store baseline/restart/partial-scan tests and scanner failure tests; process-offline manual test required | Automated/static pass; manual pending |
 | FI-06 | Recursive indexing continues while automatic organization is paused and never makes nested files organization candidates | Separate monitor/control-path audit; installed-app pause test required | Architectural pass; manual pending |
 | FI-07 | Current, unavailable, name/path, and file-type queries page persistently across restart | SQLite query/paging/reopen tests | Automated pass |
 | FI-08 | Nested file changes generate a real recursive FSEvents callback | Temporary nested-directory integration test | Automated pass |
@@ -97,6 +97,7 @@ September 30 evidence: 167 tests passed with strict concurrency and Swift warnin
 
 ## Current release-package evidence — 2026-10-06
 
+- DayDrop 1.4.1 build 13 (2026-12-25, not published): all 184 tests, strict concurrency/source-warnings checks, Release static analysis, and the universal build passed. Notarization submission `feec30b8-2a27-46ad-bbcc-33cc15bea4da` was `Accepted` without issues; stapling, Gatekeeper, and installation from the same DMG with a matching executable hash passed. Signed-app acceptance of its fixes remains manual. The entries below describe 1.4.0.
 - DayDrop 1.4.0 build 12 adds extracted ZIP/RAR/RAR5/7z folder recognition and intact moves, with source/metadata/lock checks, ten-second stabilization, and explicit RAR volume rejection.
 - All 167 tests passed with strict concurrency/source-warnings settings; Release static analysis and the universal `arm64`/`x86_64` build passed.
 - Developer ID signatures, hardened runtime, sandbox/bookmark/Sparkle entitlements, package versions, and the Applications shortcut passed release validation.

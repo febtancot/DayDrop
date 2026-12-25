@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import Darwin
 import Foundation
 import UniformTypeIdentifiers
 
@@ -47,6 +48,55 @@ enum ArchiveTargetOwnershipDecision: Equatable {
     case claimAndManage
     case leaveUnmanaged
     case reject(String)
+}
+
+/// Detects a managed-folder record whose directory the user has trashed, renamed
+/// or replaced. Such a record protects nothing and must not block its date.
+enum ManagedFolderRecordPolicy {
+    enum PathState: Equatable {
+        case missing
+        case present(directoryIdentity: String?)
+        case unknown
+    }
+
+    static func isStale(_ folder: ManagedDayFolder, recordedPath: PathState) -> Bool {
+        // Unfinished migrations and unverifiable legacy records are resolved only
+        // by the migration pass.
+        guard folder.pendingRelativePath == nil, let recorded = folder.directoryIdentity else {
+            return false
+        }
+        switch recordedPath {
+        case .missing:
+            return true
+        case .present(let current?):
+            return current != recorded
+                && !FileSystemIdentity.isLegacyIdentifier(recorded, compatibleWith: current)
+        case .present(nil), .unknown:
+            return false
+        }
+    }
+
+    static func pathState(at url: URL) -> PathState {
+        var status = stat()
+        guard lstat(url.path, &status) == 0 else {
+            return errno == ENOENT || errno == ENOTDIR ? .missing : .unknown
+        }
+        return .present(directoryIdentity: FileSystemIdentity.directoryIdentifier(at: url))
+    }
+}
+
+/// Failed moves are retried indefinitely but ever less often, and only the first
+/// failure and changed reasons are written to history.
+enum MoveRetryPolicy {
+    static let maximumBackoff: TimeInterval = 600
+
+    static func backoff(afterFailures count: Int) -> TimeInterval {
+        min(pow(2, Double(min(count, 32))), maximumBackoff)
+    }
+
+    static func shouldRecord(error: String?, previouslyRecorded: String?) -> Bool {
+        previouslyRecorded == nil || (error ?? "") != previouslyRecorded
+    }
 }
 
 enum ArchiveTargetOwnershipPolicy {
@@ -106,6 +156,8 @@ final class DayDropController: ObservableObject {
     @Published private(set) var isLoadingIndexedFiles = false
     @Published private(set) var isReconcilingDownloadsIndex = false
     @Published private(set) var downloadsIndexErrorMessage: String?
+    /// The index is usable, but some items could not be read in the last scan.
+    @Published private(set) var downloadsIndexWarningMessage: String?
     @Published private(set) var launchAtLogin = false
     @Published private(set) var notificationsEnabled: Bool
     @Published private(set) var delayedOrganizationEnabled: Bool
@@ -131,13 +183,16 @@ final class DayDropController: ObservableObject {
     private struct PendingCandidate {
         var snapshot: TopLevelFileSnapshot
         var finalization: FileFinalizationTracker
-        let finalizationMonitor: FileFinalizationMonitor?
+        /// Nil for extracted folders, while waiting for a free monitor slot, and
+        /// while backing off after a failed move.
+        var finalizationMonitor: FileFinalizationMonitor?
         var origin: CandidateOrigin
         var extractedFolder: ExtractedFolderEvidence?
         var folderFinalization: ExtractedFolderFinalization?
         var organizationScope: ExistingFileOrganizationScope = .topLevel
         var failureCount = 0
         var nextMoveAttempt = Date.distantPast
+        var lastRecordedError: String?
 
         @MainActor
         func hasBeenQuiet(at uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
@@ -149,6 +204,9 @@ final class DayDropController: ObservableObject {
     }
 
     private static let finalizationQuietInterval: TimeInterval = 2
+    /// Each monitor holds one open descriptor. Further candidates stay queued and
+    /// are monitored as earlier ones finish.
+    static let maximumActiveMonitors = 128
 
     var onOnboardingCompleted: (() -> Void)?
     var onShowOnboarding: (() -> Void)?
@@ -179,6 +237,7 @@ final class DayDropController: ObservableObject {
     private var todayMonitorURL: URL?
     private var baselineIdentities: Set<String> = []
     private var pendingCandidates: [String: PendingCandidate] = [:]
+    private var monitoredIdentities: Set<String> = []
     private var processingIdentities: Set<String> = []
     private var retryTask: Task<Void, Never>?
     private var historySearchTask: Task<Void, Never>?
@@ -504,7 +563,14 @@ final class DayDropController: ObservableObject {
                     ) else {
                         continue
                     }
-                    if pendingCandidates[snapshot.identity] == nil,
+                    if let pending = pendingCandidates[snapshot.identity], pending.failureCount > 0 {
+                        // An explicit request retries now instead of waiting for
+                        // the backoff, and reports its outcome again.
+                        pendingCandidates[snapshot.identity]?.failureCount = 0
+                        pendingCandidates[snapshot.identity]?.nextMoveAttempt = .distantPast
+                        pendingCandidates[snapshot.identity]?.lastRecordedError = nil
+                        queued += 1
+                    } else if pendingCandidates[snapshot.identity] == nil,
                        enqueuePendingCandidate(
                             snapshot,
                             origin: .manualExistingFile,
@@ -580,8 +646,11 @@ final class DayDropController: ObservableObject {
                 return
             }
 
-            let existingManagedFolder = await metadataStore.loadManagedFolders()
-                .first { $0.id == today.encoded }
+            let existingManagedFolder = await currentManagedFolder(
+                for: today,
+                in: downloadsURL,
+                metadataStore: metadataStore
+            )
             let decision = ArchiveTargetOwnershipPolicy.evaluate(
                 preparation: preparation,
                 existingFolder: existingManagedFolder,
@@ -1251,6 +1320,33 @@ final class DayDropController: ObservableObject {
         }.standardizedFileURL
     }
 
+    /// Loads the record for a day, dropping it first when its directory is gone.
+    /// If the record cannot be dropped it is returned, so the caller still refuses
+    /// to overwrite it.
+    private func currentManagedFolder(
+        for day: ArchiveDay,
+        in rootURL: URL,
+        metadataStore: LocalMetadataStore
+    ) async -> ManagedDayFolder? {
+        guard let folder = await metadataStore.loadManagedFolders()
+            .first(where: { $0.id == day.encoded })
+        else { return nil }
+        // A running migration works from its own copy of the records.
+        guard !migrationInProgress,
+              let folderURL = managedFolderURL(relativePath: folder.relativePath, rootURL: rootURL),
+              ManagedFolderRecordPolicy.isStale(
+                  folder,
+                  recordedPath: ManagedFolderRecordPolicy.pathState(at: folderURL)
+              )
+        else { return folder }
+        do {
+            try await metadataStore.removeManagedFolder(id: folder.id)
+            return nil
+        } catch {
+            return folder
+        }
+    }
+
     private func captureCurrentFilesAsBaseline() {
         guard let downloadsURL else {
             baselineIdentities = []
@@ -1258,7 +1354,9 @@ final class DayDropController: ObservableObject {
         }
         do {
             baselineIdentities = Set(
-                try scanner.topLevelSnapshots(in: downloadsURL).map(\.identity)
+                try scanner.topLevelSnapshots(in: downloadsURL)
+                    .filter { !scanner.isUnfinishedDownload($0) }
+                    .map(\.identity)
             )
         } catch {
             revokeFolderAccess(message: "无法读取“下载”文件夹：\(error.localizedDescription)")
@@ -1369,13 +1467,19 @@ final class DayDropController: ObservableObject {
 
         do {
             let scanRoot = downloadsURL
-            let snapshots = try await Task.detached(priority: .utility) {
-                try DownloadsFileScanner().snapshots(in: scanRoot)
+            let scan = try await Task.detached(priority: .utility) {
+                try DownloadsFileScanner().scan(in: scanRoot)
             }.value
             guard hasFolderAccess, self.downloadsURL == scanRoot else { return }
-            let summary = try await downloadsIndexStore.reconcile(snapshots)
+            let summary = try await downloadsIndexStore.reconcile(
+                scan.snapshots,
+                unscannedPaths: scan.unscannedPaths
+            )
             indexedFileCount = summary.indexedFileCount
             downloadsIndexErrorMessage = nil
+            downloadsIndexWarningMessage = scan.unscannedPaths.isEmpty
+                ? nil
+                : "有 \(scan.unscannedPaths.count) 个项目无法读取，其索引信息可能不是最新的。"
             if isShowingRecentActivity, libraryQueryScope == .files {
                 await reloadIndexedFiles()
             }
@@ -1470,6 +1574,9 @@ final class DayDropController: ObservableObject {
             guard let candidate = pendingCandidates[identity],
                   candidate.extractedFolder == nil,
                   candidate.finalizationMonitor?.isRunning != true,
+                  currentDate() >= candidate.nextMoveAttempt,
+                  monitoredIdentities.contains(identity)
+                    || monitoredIdentities.count < Self.maximumActiveMonitors,
                   let snapshot = snapshotsByIdentity[identity]
             else {
                 continue
@@ -1479,6 +1586,7 @@ final class DayDropController: ObservableObject {
             let organizationScope = candidate.organizationScope
             let failureCount = candidate.failureCount
             let nextMoveAttempt = candidate.nextMoveAttempt
+            let lastRecordedError = candidate.lastRecordedError
             removePendingCandidate(identity)
             if enqueuePendingCandidate(
                 snapshot,
@@ -1487,6 +1595,7 @@ final class DayDropController: ObservableObject {
             ) {
                 pendingCandidates[identity]?.failureCount = failureCount
                 pendingCandidates[identity]?.nextMoveAttempt = nextMoveAttempt
+                pendingCandidates[identity]?.lastRecordedError = lastRecordedError
             }
         }
 
@@ -1606,8 +1715,11 @@ final class DayDropController: ObservableObject {
             var targetIsManaged = false
             if preparation.succeeded,
                let preparedIdentity = preparation.directoryIdentity {
-                let existingManagedFolder = await metadataStore.loadManagedFolders()
-                    .first { $0.id == sourceDay.encoded }
+                let existingManagedFolder = await currentManagedFolder(
+                    for: sourceDay,
+                    in: downloadsURL,
+                    metadataStore: metadataStore
+                )
 
                 switch ArchiveTargetOwnershipPolicy.evaluate(
                     preparation: preparation,
@@ -1722,6 +1834,7 @@ final class DayDropController: ObservableObject {
                 trigger: historyTrigger(for: candidate)
             )
 
+            var shouldRecord = true
             if result.succeeded {
                 removePendingCandidate(identity)
                 baselineIdentities.insert(identity)
@@ -1736,13 +1849,26 @@ final class DayDropController: ObservableObject {
                     || (!isPaused && organizationGeneration == automaticOrganizationGeneration) {
                     var retryCandidate = pendingCandidates[identity] ?? candidate
                     retryCandidate.failureCount += 1
-                    let backoff = min(pow(2.0, Double(retryCandidate.failureCount)), 60.0)
-                    retryCandidate.nextMoveAttempt = currentDate().addingTimeInterval(backoff)
+                    retryCandidate.nextMoveAttempt = currentDate().addingTimeInterval(
+                        MoveRetryPolicy.backoff(afterFailures: retryCandidate.failureCount)
+                    )
+                    shouldRecord = MoveRetryPolicy.shouldRecord(
+                        error: result.errorMessage,
+                        previouslyRecorded: retryCandidate.lastRecordedError
+                    )
+                    retryCandidate.lastRecordedError = result.errorMessage ?? ""
+                    // Free the descriptor while waiting; the next attempt starts a
+                    // new monitor and observes a full quiet window again.
+                    retryCandidate.finalizationMonitor?.stop()
+                    retryCandidate.finalizationMonitor = nil
+                    monitoredIdentities.remove(identity)
                     pendingCandidates[identity] = retryCandidate
                 }
-                failedCount += 1
+                if shouldRecord { failedCount += 1 }
             }
-            persistenceFailed = !(await persistOperation(record)) || persistenceFailed
+            if shouldRecord {
+                persistenceFailed = !(await persistOperation(record)) || persistenceFailed
+            }
         }
 
         if succeededCount > 0 || failedCount > 0 {
@@ -1769,8 +1895,13 @@ final class DayDropController: ObservableObject {
             return
         }
 
+        // Poll once per second while anything can make progress. If every candidate
+        // is backing off, sleep until the first one is due.
+        let now = currentDate()
+        let nextAttempt = pendingCandidates.values.map(\.nextMoveAttempt).min() ?? now
+        let delay = min(max(nextAttempt.timeIntervalSince(now), 1), MoveRetryPolicy.maximumBackoff)
         retryTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             guard !Task.isCancelled, let self else { return }
             await self.scanAndProcessCandidates(discoverAutomaticFiles: !self.isPaused)
         }
@@ -1797,9 +1928,12 @@ final class DayDropController: ObservableObject {
             )
             return true
         }
-        let monitor = FileFinalizationMonitor(fileURL: snapshot.url)
+        var monitor: FileFinalizationMonitor?
+        if monitoredIdentities.count < Self.maximumActiveMonitors {
+            monitor = FileFinalizationMonitor(fileURL: snapshot.url)
+        }
         do {
-            try monitor.start(observedUptime: observedUptime) { [weak self] event in
+            try monitor?.start(observedUptime: observedUptime) { [weak self] event in
                 Task { @MainActor in
                     self?.handleFinalizationEvent(
                         event,
@@ -1812,6 +1946,7 @@ final class DayDropController: ObservableObject {
             return false
         }
 
+        if monitor != nil { monitoredIdentities.insert(snapshot.identity) }
         pendingCandidates[snapshot.identity] = PendingCandidate(
             snapshot: snapshot,
             finalization: FileFinalizationTracker(
@@ -1846,12 +1981,14 @@ final class DayDropController: ObservableObject {
 
     private func removePendingCandidate(_ identity: String) {
         pendingCandidates.removeValue(forKey: identity)?.finalizationMonitor?.stop()
+        monitoredIdentities.remove(identity)
     }
 
     private func stopAllFinalizationMonitors() {
         for candidate in pendingCandidates.values {
             candidate.finalizationMonitor?.stop()
         }
+        monitoredIdentities.removeAll()
     }
 
     private func persistOperation(_ record: OperationRecord) async -> Bool {

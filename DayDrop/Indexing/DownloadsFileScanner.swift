@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 struct DownloadFileSnapshot: Equatable, Sendable {
@@ -9,6 +10,13 @@ struct DownloadFileSnapshot: Equatable, Sendable {
     let modificationDate: Date?
     let fileCategory: HistoryFileCategory
     let isPackage: Bool
+}
+
+struct DownloadsFileScan: Equatable, Sendable {
+    let snapshots: [DownloadFileSnapshot]
+    /// Items that exist but could not be read, relative to the scanned root. For
+    /// a directory, nothing below it is known either.
+    let unscannedPaths: Set<String>
 }
 
 enum DownloadsFileScannerError: Error, LocalizedError {
@@ -27,6 +35,8 @@ enum DownloadsFileScannerError: Error, LocalizedError {
 
 /// Builds a read-only inventory of every file below the authorized Downloads root.
 /// Packages are indexed as one item, and symbolic links are never followed.
+/// Unreadable items are reported instead of aborting the scan; only a failure of
+/// the root itself, or one that cannot be located below it, is fatal.
 struct DownloadsFileScanner {
     private let fileManager: FileManager
 
@@ -34,7 +44,7 @@ struct DownloadsFileScanner {
         self.fileManager = fileManager
     }
 
-    func snapshots(in rootURL: URL) throws -> [DownloadFileSnapshot] {
+    func scan(in rootURL: URL) throws -> DownloadsFileScan {
         let root = rootURL.standardizedFileURL
         let keys: [URLResourceKey] = [
             .isDirectoryKey,
@@ -45,14 +55,30 @@ struct DownloadsFileScanner {
             .creationDateKey,
             .contentModificationDateKey
         ]
-        var enumerationFailure: (URL, Error)?
+        var unscannedPaths: Set<String> = []
+        var fatalFailure: (URL, String)?
+
+        /// Returns false when the failure cannot be confined to one item.
+        func recordFailure(at url: URL, _ message: String) -> Bool {
+            if url.standardizedFileURL != root {
+                // Browser temporary files routinely vanish during a scan. That is
+                // an ordinary deletion, not an incomplete result.
+                if Self.isMissing(url) { return true }
+                if let relativePath = Self.relativePath(of: url, below: root) {
+                    unscannedPaths.insert(relativePath)
+                    return true
+                }
+            }
+            fatalFailure = (url, message)
+            return false
+        }
+
         guard let enumerator = fileManager.enumerator(
             at: root,
             includingPropertiesForKeys: keys,
             options: [.skipsPackageDescendants],
             errorHandler: { url, error in
-                enumerationFailure = (url, error)
-                return false
+                recordFailure(at: url, error.localizedDescription)
             }
         ) else {
             throw DownloadsFileScannerError.unableToEnumerate(root)
@@ -64,10 +90,8 @@ struct DownloadsFileScanner {
             do {
                 values = try url.resourceValues(forKeys: Set(keys))
             } catch {
-                throw DownloadsFileScannerError.incompleteScan(
-                    url,
-                    error.localizedDescription
-                )
+                guard recordFailure(at: url, error.localizedDescription) else { break }
+                continue
             }
 
             if values.isSymbolicLink == true {
@@ -87,10 +111,8 @@ struct DownloadsFileScanner {
             guard let identity = FileSystemIdentity.itemIdentifier(at: url),
                   let relativePath = Self.relativePath(of: url, below: root)
             else {
-                throw DownloadsFileScannerError.incompleteScan(
-                    url,
-                    "无法验证文件身份或相对路径。"
-                )
+                guard recordFailure(at: url, "无法验证文件身份或相对路径。") else { break }
+                continue
             }
 
             let fileSize = values.fileSize.flatMap { $0 >= 0 ? UInt64($0) : nil }
@@ -106,13 +128,21 @@ struct DownloadsFileScanner {
             ))
         }
 
-        if let (url, error) = enumerationFailure {
-            throw DownloadsFileScannerError.incompleteScan(url, error.localizedDescription)
+        if let (url, message) = fatalFailure {
+            throw DownloadsFileScannerError.incompleteScan(url, message)
         }
 
-        return results.sorted {
-            $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending
-        }
+        return DownloadsFileScan(
+            snapshots: results.sorted {
+                $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending
+            },
+            unscannedPaths: unscannedPaths
+        )
+    }
+
+    private static func isMissing(_ url: URL) -> Bool {
+        var status = stat()
+        return lstat(url.path, &status) != 0 && (errno == ENOENT || errno == ENOTDIR)
     }
 
     private static func relativePath(of itemURL: URL, below rootURL: URL) -> String? {

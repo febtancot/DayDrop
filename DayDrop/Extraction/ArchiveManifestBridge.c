@@ -13,9 +13,16 @@ struct DDArchiveInput {
     int limited;
     int64_t length;
     int64_t bytesRead;
+    int64_t maxBytesRead;
+    size_t nextReadSize;
     double deadline;
     char buffer[65536];
 };
+
+// Listing entries mostly means seeking to a small header, so the first read after
+// a seek is small. Sequential reads grow back to the full buffer. Otherwise every
+// entry would cost a whole buffer of the I/O budget.
+enum { DDMinimumReadSize = 4096 };
 
 static double DDMonotonicTime(void) {
     struct timespec time;
@@ -24,7 +31,7 @@ static double DDMonotonicTime(void) {
 }
 
 static int DDInputIsAvailable(struct DDArchiveInput *input) {
-    if (DDMonotonicTime() > input->deadline || input->bytesRead > 64 * 1024 * 1024) {
+    if (DDMonotonicTime() > input->deadline || input->bytesRead > input->maxBytesRead) {
         input->limited = 1;
         return 0;
     }
@@ -35,8 +42,10 @@ static la_ssize_t DDRead(struct archive *archive, void *data, const void **buffe
     (void)archive;
     struct DDArchiveInput *input = data;
     if (!DDInputIsAvailable(input)) return -1;
-    ssize_t count = read(input->descriptor, input->buffer, sizeof(input->buffer));
+    ssize_t count = read(input->descriptor, input->buffer, input->nextReadSize);
     if (count > 0) input->bytesRead += count;
+    input->nextReadSize *= 2;
+    if (input->nextReadSize > sizeof(input->buffer)) input->nextReadSize = sizeof(input->buffer);
     *buffer = input->buffer;
     return count;
 }
@@ -46,6 +55,7 @@ static la_int64_t DDSeek(struct archive *archive, void *data, la_int64_t offset,
     struct DDArchiveInput *input = data;
     if (!DDInputIsAvailable(input)) return -1;
     off_t position = lseek(input->descriptor, (off_t)offset, whence);
+    input->nextReadSize = DDMinimumReadSize;
     return position >= 0 && position <= input->length ? position : -1;
 }
 
@@ -114,6 +124,10 @@ int DDReadArchiveManifest(const char *path, int maxEntries, int64_t maxExpandedS
         return 4;
     }
     input.length = before.st_size;
+    input.nextReadSize = DDMinimumReadSize;
+    // Base allowance for directories and signatures plus a few header reads for
+    // every permitted entry, so maxEntries stays the effective entry limit.
+    input.maxBytesRead = 64 * 1024 * 1024 + (int64_t)maxEntries * 4 * DDMinimumReadSize;
     input.deadline = DDMonotonicTime() + timeoutSeconds;
     int result = 1;
     int count = 0;

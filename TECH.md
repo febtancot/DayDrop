@@ -23,8 +23,8 @@ deep discovery protects plausible incomplete extractions from being flattened.
 
 Resource bounds: at most 512 candidate source archives and 512 managed folders per
 recognition pass, 10,000 manifest/tree entries, 20 GiB represented contents, a five-second
-deadline checked during archive/tree I/O and entry enumeration, and 64 MiB of archive read I/O. Automatic directory moves retain
-at most 2,048 descendant descriptors; exceeding a bound or encountering resource/lock
+deadline checked during archive/tree I/O and entry enumeration, and 64 MiB of archive read I/O plus 16 KiB per permitted entry. Automatic directory moves retain
+at most 2,048 descendant descriptors, or fewer when the process descriptor limit is lower; exceeding a bound or encountering resource/lock
 failure leaves the source in place. These are conservative limits, not performance
 acceptance for large folders. Archive-origin and non-cooperating-writer uncertainty
 remain explicit domain limits.
@@ -41,8 +41,11 @@ intentionally skipped, in addition to encrypted archives.
 - **Monitor:** watches the root and current-day folder without polling while idle. Every
   pending candidate also retains an `O_EVTONLY | O_NOFOLLOW` descriptor and listens for
   vnode write/extend/attribute/rename/delete/revoke events; pending candidates use a
-  short retry timer only to re-evaluate the quiet window and metadata.
-- **Read-only Downloads index:** recursively enumerates regular files and packages without following symbolic links; FSEvents triggers debounced full reconciliation and scan failures preserve the previous complete state.
+  short retry timer only to re-evaluate the quiet window and metadata. At most 128
+  candidates hold a descriptor at once; the rest wait in the queue. The app raises its
+  soft open-file limit at launch. Failed moves back off up to ten minutes without a
+  descriptor, and history records only the first failure and changed reasons.
+- **Read-only Downloads index:** recursively enumerates regular files and packages without following symbolic links; FSEvents triggers debounced full reconciliation unreadable items keep their last known records and are reported as a warning, and a failure of the root preserves the previous complete state.
 - **Archive engine:** calculates routes, rejects path traversal and symbolic-link archive components, validates volume/inode identities, holds advisory locks through file moves, and performs restartable managed-folder migrations.
 - **Local stores:** the atomic JSON control-state store retains managed-folder identity and pending migrations; one SQLite database permanently retains queryable operation history, while a separate SQLite database retains current/last-known Downloads file metadata and an append-only change log.
 - **Updater:** Sparkle 2.9.5 reads the HTTPS appcast, verifies the signed feed and release notes, validates the EdDSA-signed archive before extraction, then uses its installer XPC service to replace the sandboxed app.
@@ -122,7 +125,7 @@ This command generates and builds the arm64 Debug app, terminates DayDrop, moves
 
 - `SMAppService.mainApp` is the macOS 13+ login-item API.
 - Persistent Downloads access uses a security-scoped folder bookmark rather than assuming unrestricted home-directory access.
-- Startup and resume capture a file-identity baseline before monitoring. Immediate mode excludes those identities; delayed mode selects yesterday's and older files regardless of the baseline, so overdue downloads survive app restarts without a persisted pending queue.
+- Startup and resume capture a file-identity baseline before monitoring. Unfinished browser downloads (temporary suffixes) are left out because their inode survives the final rename. Immediate mode excludes those identities; delayed mode selects yesterday's and older files regardless of the baseline, so overdue downloads survive app restarts without a persisted pending queue.
 - Per-file finalization monitoring is generic macOS vnode observation rather than an
   NDM private API. It closes the preallocated-size regression because writes and
   modification-date changes reset the quiet window. It cannot convert an indefinitely

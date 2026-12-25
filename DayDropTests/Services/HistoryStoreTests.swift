@@ -118,6 +118,32 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual(Set(decoded.map(\.fileName)), ["image.png", "notes.txt"])
     }
 
+    func testSearchFoldsUnicodeCaseAndNormalization() async throws {
+        let store = try makeStore()
+        let names = ["Отчёт.pdf", "ÉTÉ.pdf", "ΟΔΟΣ2.txt", "Cafe\u{301}.txt"]
+        try await store.append(names.enumerated().map { makeRecord(index: $0.offset, fileName: $0.element) })
+
+        for (query, expected) in [
+            ("Отчёт", names[0]), ("отчёт", names[0]), ("ÉTÉ", names[1]), ("été", names[1]),
+            ("ΟΔΟΣ", names[2]), ("οδος", names[2]), ("CAFÉ", names[3])
+        ] {
+            let page = try await store.page(filter: HistoryFilter(searchText: query))
+            XCTAssertEqual(page.records.map(\.fileName), [expected], query)
+            XCTAssertEqual(page.totalCount, 1, query)
+        }
+        let wildcard = try await store.count(filter: HistoryFilter(searchText: "%"))
+        XCTAssertEqual(wildcard, 0)
+    }
+
+    func testCSVFieldsCannotStartAFormula() {
+        for value in ["=1+1", "+1", "-1", "@SUM(A1)", "\t=1", "\r=1"] {
+            XCTAssertEqual(HistoryStore.csvField(value), "\"'\(value)\"")
+        }
+        XCTAssertEqual(HistoryStore.csvField("=A(\"x\")"), "\"'=A(\"\"x\"\")\"")
+        XCTAssertEqual(HistoryStore.csvField("report-1.pdf"), "\"report-1.pdf\"")
+        XCTAssertEqual(HistoryStore.csvField(""), "\"\"")
+    }
+
     private func makeStore() throws -> HistoryStore {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("DayDrop-HistoryStoreTests-\(UUID().uuidString)", isDirectory: true)

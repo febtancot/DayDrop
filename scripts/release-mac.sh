@@ -17,7 +17,9 @@
 #   NOTARY_KEY_ID=XXXXXXXXXX
 #   NOTARY_ISSUER=<issuer-uuid>
 #   SIGN_IDENTITY=<Developer-ID-certificate-name-or-SHA1>
+#   NOTARY_PROFILE=<notarytool-keychain-profile>  (replaces the .p8 key options)
 #   SKIP_TESTS=1
+#   SKIP_APPCAST=1  (notarized DMG only; leaves the website feed untouched)
 
 set -euo pipefail
 
@@ -82,6 +84,7 @@ submitted_checksum_file="$dist_dir/DayDrop-$version-submitted.sha256"
 
 sign_identity=${SIGN_IDENTITY:-7ECCD3054C47B78210E275F51C1FF0E83A9AA51E}
 expected_team_id=8NF4K823FV
+notary_profile=${NOTARY_PROFILE:-}
 notary_key=${NOTARY_KEY:-$HOME/private_keys/AuthKey_YWL2Z99ZG9.p8}
 notary_key_id=${NOTARY_KEY_ID:-YWL2Z99ZG9}
 notary_issuer=${NOTARY_ISSUER:-83cbc057-c415-4c90-85fd-26be41761bd1}
@@ -116,32 +119,38 @@ if [[ -z "$submission_id" ]]; then
     fi
 fi
 
-[[ -f "$notary_key" ]] || {
-    print -u2 "错误：找不到 App Store Connect API 私钥：$notary_key"
-    exit 1
-}
+if [[ -z "$notary_profile" ]]; then
+    [[ -f "$notary_key" ]] || {
+        print -u2 "错误：找不到 App Store Connect API 私钥：$notary_key"
+        exit 1
+    }
 
-key_permissions=$(stat -f '%Lp' "$notary_key")
-[[ "$key_permissions" == "600" ]] || {
-    print -u2 "错误：$notary_key 的权限是 $key_permissions；请先执行 chmod 600。"
-    exit 1
-}
+    key_permissions=$(stat -f '%Lp' "$notary_key")
+    [[ "$key_permissions" == "600" ]] || {
+        print -u2 "错误：$notary_key 的权限是 $key_permissions；请先执行 chmod 600。"
+        exit 1
+    }
+fi
 
 security find-identity -v -p codesigning | grep -F "$sign_identity" >/dev/null || {
     print -u2 "错误：钥匙串中找不到指定的 Developer ID Application 身份：$sign_identity"
     exit 1
 }
 
-notary_args=(
-    --key "$notary_key"
-    --key-id "$notary_key_id"
-    --issuer "$notary_issuer"
-)
+if [[ -n "$notary_profile" ]]; then
+    notary_args=(--keychain-profile "$notary_profile")
+else
+    notary_args=(
+        --key "$notary_key"
+        --key-id "$notary_key_id"
+        --issuer "$notary_issuer"
+    )
+fi
 
-print "正在验证 .p8 公证凭据…"
+print "正在验证公证凭据…"
 xcrun notarytool history "${notary_args[@]}" --output-format json \
     | jq -e 'has("history")' >/dev/null || {
-        print -u2 "错误：.p8、Key ID 或 Issuer ID 无法通过 Apple 公证服务验证。"
+        print -u2 "错误：公证凭据无法通过 Apple 公证服务验证。"
         exit 1
     }
 
@@ -534,6 +543,11 @@ print "$final_sha  ${dmg:t}" > "$checksum_file"
 print "发布完成：$dmg"
 print "SHA-256：$final_sha"
 print "公证日志：$notary_log"
+
+if [[ "${SKIP_APPCAST:-0}" == "1" ]]; then
+    print "已通过 SKIP_APPCAST=1 跳过网站更新 Feed。"
+    exit 0
+fi
 
 print "正在生成网站更新 Feed…"
 SPARKLE_GENERATE_APPCAST="$release_derived_data/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_appcast" \

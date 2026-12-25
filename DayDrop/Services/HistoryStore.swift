@@ -98,6 +98,9 @@ actor HistoryStore {
             try Self.execute("PRAGMA journal_mode = WAL;", in: openedDatabase)
             try Self.execute("PRAGMA synchronous = NORMAL;", in: openedDatabase)
             try Self.execute("PRAGMA busy_timeout = 3000;", in: openedDatabase)
+            guard SQLiteSearchFolding.register(in: openedDatabase) else {
+                throw HistoryStoreError.openDatabase(Self.message(from: openedDatabase))
+            }
             try Self.migrate(openedDatabase)
         } catch {
             sqlite3_close(openedDatabase)
@@ -469,9 +472,11 @@ actor HistoryStore {
         var bindings: [Binding] = []
         let normalizedSearch = filter.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         if !normalizedSearch.isEmpty {
-            let pattern = "%\(escapeLike(normalizedSearch.lowercased()))%"
+            let pattern = "%\(escapeLike(SQLiteSearchFolding.fold(normalizedSearch)))%"
             clauses.append(
-                "(LOWER(file_name) LIKE ? ESCAPE '\\' OR LOWER(source_path) LIKE ? ESCAPE '\\' OR LOWER(destination_path) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(error_message, '')) LIKE ? ESCAPE '\\')"
+                "(" + ["file_name", "source_path", "destination_path", "COALESCE(error_message, '')"]
+                    .map { "\(SQLiteSearchFolding.functionName)(\($0)) LIKE ? ESCAPE '\\'" }
+                    .joined(separator: " OR ") + ")"
             )
             bindings.append(contentsOf: Array(repeating: .text(pattern), count: 4))
         }
@@ -502,8 +507,16 @@ actor HistoryStore {
             .replacingOccurrences(of: "_", with: "\\_")
     }
 
-    private static func csvField(_ value: String) -> String {
-        "\"\(value.replacingOccurrences(of: "\"", with: "\"\""))\""
+    /// Spreadsheet apps evaluate cells that start with these characters even when
+    /// the CSV field is quoted, and file names come from untrusted downloads.
+    private static let formulaPrefixes: Set<Unicode.Scalar> = [
+        "=", "+", "-", "@", "\t", "\r", "\n", "＝", "＋", "－", "＠"
+    ]
+
+    static func csvField(_ value: String) -> String {
+        let startsFormula = value.unicodeScalars.first.map(formulaPrefixes.contains) ?? false
+        let neutralized = startsFormula ? "'" + value : value
+        return "\"\(neutralized.replacingOccurrences(of: "\"", with: "\"\""))\""
     }
 
     private static func execute(_ sql: String, in database: OpaquePointer) throws {

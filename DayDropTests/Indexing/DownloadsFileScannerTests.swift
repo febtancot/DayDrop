@@ -24,7 +24,7 @@ final class DownloadsFileScannerTests: XCTestCase {
         try Data("nested".utf8).write(to: nested.appendingPathComponent("photo.png"))
         try Data("hidden".utf8).write(to: nested.appendingPathComponent(".notes.txt"))
 
-        let snapshots = try DownloadsFileScanner().snapshots(in: root)
+        let snapshots = try DownloadsFileScanner().scan(in: root).snapshots
 
         XCTAssertEqual(Set(snapshots.map(\.relativePath)), [
             "top.pdf",
@@ -53,10 +53,30 @@ final class DownloadsFileScannerTests: XCTestCase {
             withDestinationURL: outside
         )
 
-        let snapshots = try DownloadsFileScanner().snapshots(in: root)
+        let snapshots = try DownloadsFileScanner().scan(in: root).snapshots
 
         XCTAssertEqual(snapshots.map(\.relativePath), ["Example.app"])
         XCTAssertEqual(snapshots.first?.isPackage, true)
         XCTAssertEqual(snapshots.first?.fileCategory, .application)
+    }
+
+    func testUnreadableFolderIsReportedWithoutLosingTheRestOfTheScan() throws {
+        let locked = root.appendingPathComponent("Locked", isDirectory: true)
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+        try Data("secret".utf8).write(to: locked.appendingPathComponent("inside.txt"))
+        try Data("top".utf8).write(to: root.appendingPathComponent("top.pdf"))
+        XCTAssertEqual(chmod(locked.path, 0), 0)
+        defer { chmod(locked.path, 0o755) }
+
+        let scan = try DownloadsFileScanner().scan(in: root)
+
+        XCTAssertEqual(scan.snapshots.map(\.relativePath), ["top.pdf"])
+        XCTAssertEqual(scan.unscannedPaths, ["Locked"])
+    }
+
+    func testMissingRootStillFailsTheScan() {
+        XCTAssertThrowsError(
+            try DownloadsFileScanner().scan(in: root.appendingPathComponent("missing"))
+        )
     }
 }

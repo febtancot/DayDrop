@@ -41,6 +41,7 @@ final class DayDropAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard !DayDropRuntime.isRunningUnitTests else { return }
+        ProcessDescriptorLimit.raise()
         NSApp.setActivationPolicy(.accessory)
 
         let controller = DayDropController.shared

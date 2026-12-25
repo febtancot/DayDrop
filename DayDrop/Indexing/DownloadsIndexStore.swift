@@ -175,6 +175,9 @@ actor DownloadsIndexStore {
             try Self.execute("PRAGMA journal_mode = WAL;", in: openedDatabase)
             try Self.execute("PRAGMA synchronous = NORMAL;", in: openedDatabase)
             try Self.execute("PRAGMA busy_timeout = 3000;", in: openedDatabase)
+            guard SQLiteSearchFolding.register(in: openedDatabase) else {
+                throw DownloadsIndexStoreError.openDatabase(Self.message(from: openedDatabase))
+            }
             try Self.migrate(openedDatabase)
         } catch {
             sqlite3_close(openedDatabase)
@@ -209,8 +212,11 @@ actor DownloadsIndexStore {
 
     /// The first successful scan establishes a baseline without claiming that every
     /// pre-existing file was newly created. Later scans record offline and live changes.
+    /// Records at or below `unscannedPaths` keep their last known state, because an
+    /// unreadable item is not evidence that the file was moved or deleted.
     func reconcile(
         _ snapshots: [DownloadFileSnapshot],
+        unscannedPaths: Set<String> = [],
         observedAt: Date = Date()
     ) throws -> DownloadIndexReconciliationSummary {
         let snapshots = try Self.uniqueSnapshots(snapshots)
@@ -264,6 +270,11 @@ actor DownloadsIndexStore {
             unmatchedSnapshotIndices.remove(index)
         }
 
+        let retainedIDs = Set(unmatchedOld.values.filter {
+            !redundantOldIDs.contains($0.id)
+                && Self.isPath($0.relativePath, atOrBelowAnyOf: unscannedPaths)
+        }.map(\.id))
+
         var counts: [DownloadFileChangeKind: Int] = [:]
         try transaction {
             for (old, snapshot) in matches {
@@ -308,7 +319,7 @@ actor DownloadsIndexStore {
                 }
             }
 
-            for old in unmatchedOld.values {
+            for old in unmatchedOld.values where !retainedIDs.contains(old.id) {
                 try markUnavailable(old.id, observedAt: observedAt)
                 if shouldRecordChanges {
                     try insertChange(
@@ -331,7 +342,7 @@ actor DownloadsIndexStore {
             moved: counts[.moved, default: 0],
             modified: counts[.modified, default: 0],
             unavailable: counts[.unavailable, default: 0],
-            indexedFileCount: snapshots.count
+            indexedFileCount: snapshots.count + retainedIDs.count
         )
     }
 
@@ -603,6 +614,16 @@ actor DownloadsIndexStore {
         ]
     }
 
+    private static func isPath(_ path: String, atOrBelowAnyOf roots: Set<String>) -> Bool {
+        guard !roots.isEmpty else { return false }
+        var candidate = path
+        while !candidate.isEmpty {
+            if roots.contains(candidate) { return true }
+            candidate = parentPath(candidate)
+        }
+        return false
+    }
+
     private static func parentPath(_ relativePath: String) -> String {
         (relativePath as NSString).deletingLastPathComponent
     }
@@ -641,9 +662,11 @@ actor DownloadsIndexStore {
         var bindings: [Binding] = []
         let search = filter.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         if !search.isEmpty {
-            let pattern = "%\(escapeLike(search.lowercased()))%"
+            let pattern = "%\(escapeLike(SQLiteSearchFolding.fold(search)))%"
             clauses.append(
-                "(LOWER(file_name) LIKE ? ESCAPE '\\' OR LOWER(relative_path) LIKE ? ESCAPE '\\')"
+                "(" + ["file_name", "relative_path"]
+                    .map { "\(SQLiteSearchFolding.functionName)(\($0)) LIKE ? ESCAPE '\\'" }
+                    .joined(separator: " OR ") + ")"
             )
             bindings.append(contentsOf: [.text(pattern), .text(pattern)])
         }

@@ -266,6 +266,15 @@ struct RecentActivityView: View {
     private var results: some View {
         switch controller.libraryQueryScope {
         case .files:
+            if let warning = controller.downloadsIndexWarningMessage,
+               controller.downloadsIndexErrorMessage == nil {
+                Label(warning, systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 8)
+            }
             indexedFileResults
         case .operations:
             historyResults

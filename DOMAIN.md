@@ -58,7 +58,7 @@ This is conservative association evidence, not universal operating-system proven
 4. A new identity is discovered; a matched identity with changed size, modification date, type, or package state is modified.
 5. An unmatched previously present identity becomes unavailable. DayDrop does not guess whether the user deleted it or moved it outside Downloads.
 6. Packages are indexed as single items. Symbolic links are ignored and never followed.
-7. Any enumeration or metadata-read failure aborts reconciliation, preserving the last complete index until a later scan succeeds.
+7. An item that exists but cannot be read keeps its last known records, including everything below an unreadable folder, and the user sees a warning. Items that vanish during a scan are ordinary removals. A failure of the Downloads root aborts reconciliation and preserves the last complete index.
 
 ## Today-folder entry behavior
 
@@ -89,6 +89,7 @@ Opening the **今日下载** module is a domain action, not only Finder navigati
 - Same-parent path changes are called renames and cross-parent path changes are called moves only when one remaining old item and one remaining new item share a unique filesystem identity. Ambiguous hard-link cases remain separate discoveries/unavailable records.
 - File-type classification uses only the file name extension and system type declaration; it does not read file contents and does not affect archive routing.
 - Organization scans never recursively reprocess archived content. Read-only search indexing intentionally includes DayDrop archive folders so the query surface covers the complete Downloads hierarchy.
+- When organizing into a day whose recorded directory is verifiably missing or replaced and no migration is pending, the stale record is dropped so the day can be organized again. The user's renamed or replacement folder is never moved or merged.
 - Automatic migration touches only identity-bound, ownership-marked managed folders.
 - A pre-existing unmarked destination may receive an individual file, but is
   never registered from its name alone. The readable-name upgrade may recover
@@ -96,7 +97,7 @@ Opening the **今日下载** module is a domain action, not only Finder navigati
 - A migration target must either remain absent as recorded or retain the exact recorded identity and matching date marker.
 - Only empty month/year containers explicitly marked as DayDrop-created are eligible for cleanup.
 - The registry retains the full date even when the visible directory contains only month and day.
-- With delayed organization off, startup and resume baselines exclude existing files from automatic import. Enabling delayed organization opts into organizing yesterday's and older top-level files, including files present at startup or resume. Today's, future-dated, and undated files remain untouched automatically; explicit manual actions bypass the delay.
+- With delayed organization off, startup and resume baselines exclude existing files from automatic import, except downloads still unfinished at that moment. Enabling delayed organization opts into organizing yesterday's and older top-level files, including files present at startup or resume. Today's, future-dated, and undated files remain untouched automatically; explicit manual actions bypass the delay.
 - Filesystem quietness is evidence that writes have stopped, not a universal download
   completion protocol. A non-cooperating writer may pause longer than the quiet window;
   real download-manager compatibility remains an independent acceptance requirement.

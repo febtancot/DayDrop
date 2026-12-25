@@ -44,6 +44,7 @@ final class DownloadsTreeEventMonitor: @unchecked Sendable {
     private let latency: CFTimeInterval
     private let callbackQueue: DispatchQueue
     private let eventQueue: DispatchQueue
+    private let eventQueueKey = DispatchSpecificKey<UInt8>()
     private let lock = NSLock()
     private var stream: FSEventStreamRef?
     private var handler: EventHandler?
@@ -60,6 +61,7 @@ final class DownloadsTreeEventMonitor: @unchecked Sendable {
             label: "com.liuyuhang.DayDrop.downloads-tree-events.\(UUID().uuidString)",
             qos: .utility
         )
+        eventQueue.setSpecific(key: eventQueueKey, value: 1)
     }
 
     var isRunning: Bool {
@@ -74,11 +76,22 @@ final class DownloadsTreeEventMonitor: @unchecked Sendable {
         handler = newHandler
         guard stream == nil else { return }
 
+        // The stream owns a box that refers weakly to the monitor. A callback that
+        // is already running can then never reach a deallocated monitor, and the
+        // stream does not keep the monitor alive.
+        let box = CallbackBox(monitor: self)
         var context = FSEventStreamContext(
             version: 0,
-            info: Unmanaged.passUnretained(self).toOpaque(),
-            retain: nil,
-            release: nil,
+            info: Unmanaged.passUnretained(box).toOpaque(),
+            retain: { info in
+                guard let info else { return nil }
+                _ = Unmanaged<CallbackBox>.fromOpaque(info).retain()
+                return info
+            },
+            release: { info in
+                guard let info else { return }
+                Unmanaged<CallbackBox>.fromOpaque(info).release()
+            },
             copyDescription: nil
         )
         let createFlags = FSEventStreamCreateFlags(
@@ -87,15 +100,18 @@ final class DownloadsTreeEventMonitor: @unchecked Sendable {
                 | kFSEventStreamCreateFlagWatchRoot
                 | kFSEventStreamCreateFlagNoDefer
         )
-        guard let newStream = FSEventStreamCreate(
-            kCFAllocatorDefault,
-            Self.callback,
-            &context,
-            [rootURL.path] as CFArray,
-            FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
-            latency,
-            createFlags
-        ) else {
+        let createdStream = withExtendedLifetime(box) {
+            FSEventStreamCreate(
+                kCFAllocatorDefault,
+                Self.callback,
+                &context,
+                [rootURL.path] as CFArray,
+                FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
+                latency,
+                createFlags
+            )
+        }
+        guard let newStream = createdStream else {
             handler = nil
             throw DownloadsTreeEventMonitorError.unableToCreateStream(rootURL)
         }
@@ -120,7 +136,18 @@ final class DownloadsTreeEventMonitor: @unchecked Sendable {
         guard let oldStream else { return }
         FSEventStreamStop(oldStream)
         FSEventStreamInvalidate(oldStream)
+        // Let a callback that already started finish before the stream releases its
+        // context. When the last reference is dropped by a callback, this runs on
+        // the event queue itself and waiting would deadlock.
+        if DispatchQueue.getSpecific(key: eventQueueKey) == nil {
+            eventQueue.sync {}
+        }
         FSEventStreamRelease(oldStream)
+    }
+
+    private final class CallbackBox: @unchecked Sendable {
+        weak var monitor: DownloadsTreeEventMonitor?
+        init(monitor: DownloadsTreeEventMonitor) { self.monitor = monitor }
     }
 
     deinit {
@@ -130,9 +157,11 @@ final class DownloadsTreeEventMonitor: @unchecked Sendable {
     private static let callback: FSEventStreamCallback = {
         _, context, eventCount, eventPaths, eventFlags, eventIDs in
         guard let context else { return }
-        let monitor = Unmanaged<DownloadsTreeEventMonitor>
+        guard let monitor = Unmanaged<CallbackBox>
             .fromOpaque(context)
             .takeUnretainedValue()
+            .monitor
+        else { return }
         let cfPaths = unsafeBitCast(eventPaths, to: CFArray.self)
         let paths = (cfPaths as? [String]) ?? []
         let flags = Array(UnsafeBufferPointer(start: eventFlags, count: eventCount))

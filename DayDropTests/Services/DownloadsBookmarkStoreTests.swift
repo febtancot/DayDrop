@@ -42,4 +42,37 @@ final class DownloadsBookmarkStoreTests: XCTestCase {
             }
         }
     }
+
+    func testStaleBookmarkIsRebuiltInsideScopedAccessAndFailureIsNotFatal() throws {
+        let suiteName = "DayDropTests.Bookmark.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let folder = FileManager.default.temporaryDirectory
+        let key = DownloadsBookmarkStore.defaultBookmarkKey
+        var activeScopes = 0
+        var canMake = true
+        let store = DownloadsBookmarkStore(defaults: defaults, operations: .init(
+            resolve: { _ in (folder, true) },
+            make: { _ in
+                guard canMake, activeScopes == 1 else { throw CocoaError(.fileReadNoPermission) }
+                return Data("new".utf8)
+            },
+            startAccess: { _ in activeScopes += 1; return true },
+            stopAccess: { _ in activeScopes -= 1 }
+        ))
+
+        defaults.set(Data("old".utf8), forKey: key)
+        XCTAssertTrue(try store.resolveBookmark().rebuiltStaleBookmark)
+        XCTAssertEqual(defaults.data(forKey: key), Data("new".utf8))
+        XCTAssertEqual(activeScopes, 0)
+
+        canMake = false
+        defaults.set(Data("old".utf8), forKey: key)
+        let resolution = try store.resolveBookmark()
+        XCTAssertEqual(resolution.url, folder)
+        XCTAssertTrue(resolution.wasStale)
+        XCTAssertFalse(resolution.rebuiltStaleBookmark)
+        XCTAssertEqual(defaults.data(forKey: key), Data("old".utf8))
+        XCTAssertEqual(activeScopes, 0)
+    }
 }

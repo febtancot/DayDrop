@@ -123,6 +123,35 @@ final class DownloadsIndexStoreTests: XCTestCase {
         XCTAssertEqual(repeated.changeCount, 0)
     }
 
+    func testUnscannedPathsKeepTheirRecordsUntilTheyCanBeReadAgain() async throws {
+        let databaseURL = temporaryDatabaseURL()
+        defer { removeDatabase(at: databaseURL) }
+        let store = try DownloadsIndexStore(databaseURL: databaseURL)
+        let inside = snapshot(identity: "1:1", path: "Locked/Deep/inside.txt", size: 1)
+        let sibling = snapshot(identity: "1:2", path: "Locked2/other.txt", size: 1)
+        _ = try await store.reconcile([inside, sibling])
+
+        let partial = try await store.reconcile([], unscannedPaths: ["Locked"])
+        XCTAssertEqual(partial.unavailable, 1)
+        XCTAssertEqual(partial.indexedFileCount, 1)
+        let current = try await store.page()
+        XCTAssertEqual(current.records.map(\.relativePath), ["Locked/Deep/inside.txt"])
+
+        let complete = try await store.reconcile([])
+        XCTAssertEqual(complete.unavailable, 1)
+    }
+
+    func testSearchFoldsNonASCIICase() async throws {
+        let databaseURL = temporaryDatabaseURL()
+        defer { removeDatabase(at: databaseURL) }
+        let store = try DownloadsIndexStore(databaseURL: databaseURL)
+        _ = try await store.reconcile([snapshot(identity: "1:1", path: "Папка/Отчёт.pdf", size: 1)])
+        for query in ["Отчёт", "отчёт", "ПАПКА"] {
+            let count = try await store.count(filter: DownloadFileFilter(searchText: query))
+            XCTAssertEqual(count, 1, query)
+        }
+    }
+
     private func duplicateCurrentRecord(_ id: UUID, in databaseURL: URL) throws {
         var database: OpaquePointer?
         XCTAssertEqual(sqlite3_open(databaseURL.path, &database), SQLITE_OK)

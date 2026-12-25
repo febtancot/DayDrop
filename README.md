@@ -58,13 +58,21 @@ The menu-bar panel currently provides:
 
 ## Distribution artifact status
 
-`dist/DayDrop-1.4.0.dmg` is the current 2026-10-06 distribution artifact (build 12). It contains the universal `DayDrop.app` and an `/Applications` installation shortcut. Apple notarization submission `c9342ac8-7d66-4ac4-b21f-83aabb39a37b` returned `Accepted` with no reported issues. Developer ID signature checks, stapler validation, and Gatekeeper assessment passed for the DMG and mounted app. Package SHA-256: `a7bc32e23eb438bed97bc84ebf3bbe0ba58efe32fcc0e2cf46eea3cad412d229`.
+`dist/DayDrop-1.4.1.dmg` is the current 2026-12-25 distribution artifact (build 13). It is notarized and installed locally but **not published**: the website and the Sparkle feed still offer 1.4.0. Apple notarization submission `feec30b8-2a27-46ad-bbcc-33cc15bea4da` returned `Accepted` with no reported issues; stapler validation and Gatekeeper assessment passed. Package SHA-256: `dbe833faef8ccd95e712cea202a618984e27852e6224a1a64344e1ee54ec80c8`.
+
+Version 1.4.1 is a reliability release. It recovers when a day folder was trashed or replaced, organizes downloads that were unfinished at launch, bounds open file descriptors, slows down repeated failures without flooding history, searches names in any script regardless of case, neutralizes spreadsheet formulas in CSV exports, and keeps the index usable when single items are unreadable. All 184 tests and Release static analysis passed with strict concurrency and source warnings treated as errors.
+
+The same notarized 1.4.1 DMG was used to update `/Applications/DayDrop.app`; its executable hash matches the mounted package and the installed-path process launched.
+
+### Published release: 1.4.0
+
+`dist/DayDrop-1.4.0.dmg` is the published 2026-10-06 distribution artifact (build 12). It contains the universal `DayDrop.app` and an `/Applications` installation shortcut. Apple notarization submission `c9342ac8-7d66-4ac4-b21f-83aabb39a37b` returned `Accepted` with no reported issues. Developer ID signature checks, stapler validation, and Gatekeeper assessment passed for the DMG and mounted app. Package SHA-256: `a7bc32e23eb438bed97bc84ebf3bbe0ba58efe32fcc0e2cf46eea3cad412d229`.
 
 Version 1.4.0 adds conservative ZIP/RAR/RAR5/7z extracted-folder recognition, ten-second tree stabilization, and intact folder moves that follow delay/pause settings. All 167 tests and Release static analysis passed with strict concurrency and source warnings treated as errors. The source archive must remain inside authorized Downloads; encrypted, multi-volume, ambiguous, unsafe, and over-limit cases remain untouched.
 
 Cloudflare Pages `https://f7d58663.liveby-web.pages.dev` and `https://daydrop.liveby.app` passed homepage/feed version and complete-DMG hash verification. Cryptographic verification passed for the signed appcast, archive, and release notes. Browser DOM checks confirmed all current download links and no horizontal overflow at 1579 px and 390 px; this is not a screenshot-based visual acceptance pass.
 
-The same notarized DMG was used to update `/Applications/DayDrop.app`. Installed version/build are 1.4.0/12; Developer ID/Gatekeeper checks passed, its executable hash matches the mounted package, and the installed-path process launched. The previous application was backed up under the user's Trash. Direct Sparkle UI installation, actual extraction-utility trials, real overnight/wake behavior, minimum-OS runtime compatibility, and broader signed-app acceptance remain separate checks.
+Direct Sparkle UI installation, actual extraction-utility trials, real overnight/wake behavior, minimum-OS runtime compatibility, and broader signed-app acceptance remain separate checks.
 
 `npm run release:mac` generates the notarized DMG, signed appcast, website checksum, and current-version homepage content. `npm run publish:web` explicitly deploys and verifies that prepared content. The Sparkle private key remains in the local login Keychain; only its public key is embedded in the app.
 
@@ -86,7 +94,10 @@ npm run release:mac -- --version <next-x.y.z> --build <next-build>
 ```
 
 Override `NOTARY_KEY`, `NOTARY_KEY_ID`, and `NOTARY_ISSUER` when using another
-API key. If polling is interrupted after upload, resume the same immutable DMG
+API key, or set `NOTARY_PROFILE` to use a `notarytool` keychain profile instead.
+Set `SIGN_IDENTITY` when the default Developer ID certificate is not in the keychain,
+and `SKIP_APPCAST=1` to stop after the notarized DMG without changing website files.
+If polling is interrupted after upload, resume the same immutable DMG
 without rebuilding or submitting again:
 
 ```sh

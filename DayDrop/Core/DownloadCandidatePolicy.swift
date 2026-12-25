@@ -46,12 +46,17 @@ struct DownloadCandidatePolicy {
             return .rejected(.directory)
         }
 
-        let normalizedName = fileName.lowercased()
-        if let suffix = temporarySuffixes.first(where: normalizedName.hasSuffix) {
+        if let suffix = temporarySuffix(of: fileName) {
             return .rejected(.temporarySuffix(suffix))
         }
 
         return .eligible
+    }
+
+    /// The unfinished-download suffix of a name, regardless of its other attributes.
+    func temporarySuffix(of fileName: String) -> String? {
+        let normalizedName = fileName.lowercased()
+        return temporarySuffixes.first(where: normalizedName.hasSuffix)
     }
 
     func isEligible(

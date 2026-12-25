@@ -63,6 +63,38 @@ public final class SecurityScopedFolderAccess: @unchecked Sendable {
     }
 }
 
+/// Seam for the system bookmark calls, which cannot be made stale on demand.
+struct SecurityScopedBookmarkOperations {
+    var resolve: (Data) throws -> (url: URL, isStale: Bool)
+    var make: (URL) throws -> Data
+    var startAccess: (URL) -> Bool
+    var stopAccess: (URL) -> Void
+
+    static var live: SecurityScopedBookmarkOperations {
+        SecurityScopedBookmarkOperations(
+            resolve: { bookmark in
+                var isStale = false
+                let url = try URL(
+                    resolvingBookmarkData: bookmark,
+                    options: [.withSecurityScope, .withoutUI],
+                    relativeTo: nil,
+                    bookmarkDataIsStale: &isStale
+                )
+                return (url, isStale)
+            },
+            make: { folderURL in
+                try folderURL.bookmarkData(
+                    options: [.withSecurityScope],
+                    includingResourceValuesForKeys: nil,
+                    relativeTo: nil
+                )
+            },
+            startAccess: { $0.startAccessingSecurityScopedResource() },
+            stopAccess: { $0.stopAccessingSecurityScopedResource() }
+        )
+    }
+}
+
 /// Persists the user-selected Downloads bookmark and rebuilds stale bookmark data
 /// from the resolved URL before returning it to the caller.
 public final class DownloadsBookmarkStore: @unchecked Sendable {
@@ -70,14 +102,24 @@ public final class DownloadsBookmarkStore: @unchecked Sendable {
 
     private let defaults: UserDefaults
     private let bookmarkKey: String
+    private let operations: SecurityScopedBookmarkOperations
     private let lock = NSLock()
 
-    public init(
+    public convenience init(
         defaults: UserDefaults = .standard,
         bookmarkKey: String = DownloadsBookmarkStore.defaultBookmarkKey
     ) {
+        self.init(defaults: defaults, bookmarkKey: bookmarkKey, operations: .live)
+    }
+
+    init(
+        defaults: UserDefaults,
+        bookmarkKey: String = DownloadsBookmarkStore.defaultBookmarkKey,
+        operations: SecurityScopedBookmarkOperations
+    ) {
         self.defaults = defaults
         self.bookmarkKey = bookmarkKey
+        self.operations = operations
     }
 
     public var hasSavedBookmark: Bool {
@@ -87,7 +129,7 @@ public final class DownloadsBookmarkStore: @unchecked Sendable {
     }
 
     public func saveBookmark(for folderURL: URL) throws {
-        let bookmark = try Self.makeBookmark(for: folderURL)
+        let bookmark = try operations.make(folderURL)
         withLock {
             defaults.set(bookmark, forKey: bookmarkKey)
         }
@@ -105,26 +147,27 @@ public final class DownloadsBookmarkStore: @unchecked Sendable {
     }
 
     /// Resolves the saved URL. By default, stale data is immediately regenerated and
-    /// atomically replaced in UserDefaults while the store lock is held.
+    /// atomically replaced in UserDefaults while the store lock is held. A failed
+    /// rebuild keeps the old data: the resolved URL is still usable, and the next
+    /// launch can try again.
     public func resolveBookmark(rebuildIfStale: Bool = true) throws -> SecurityScopedBookmarkResolution {
         try withLock {
             guard let bookmark = defaults.data(forKey: bookmarkKey) else {
                 throw DownloadsBookmarkError.noSavedBookmark
             }
 
-            var isStale = false
-            let url = try URL(
-                resolvingBookmarkData: bookmark,
-                options: [.withSecurityScope, .withoutUI],
-                relativeTo: nil,
-                bookmarkDataIsStale: &isStale
-            )
+            let (url, isStale) = try operations.resolve(bookmark)
 
             var rebuilt = false
             if isStale && rebuildIfStale {
-                let refreshedBookmark = try Self.makeBookmark(for: url)
-                defaults.set(refreshedBookmark, forKey: bookmarkKey)
-                rebuilt = true
+                // A sandboxed app can only create a security-scoped bookmark while
+                // it has access to the resource.
+                let didStart = operations.startAccess(url)
+                defer { if didStart { operations.stopAccess(url) } }
+                if let refreshedBookmark = try? operations.make(url) {
+                    defaults.set(refreshedBookmark, forKey: bookmarkKey)
+                    rebuilt = true
+                }
             }
 
             return SecurityScopedBookmarkResolution(
@@ -146,14 +189,6 @@ public final class DownloadsBookmarkStore: @unchecked Sendable {
         return try SecurityScopedFolderAccess(
             url: resolution.url,
             requireSecurityScope: requireSecurityScope
-        )
-    }
-
-    private static func makeBookmark(for folderURL: URL) throws -> Data {
-        try folderURL.bookmarkData(
-            options: [.withSecurityScope],
-            includingResourceValuesForKeys: nil,
-            relativeTo: nil
         )
     }
 

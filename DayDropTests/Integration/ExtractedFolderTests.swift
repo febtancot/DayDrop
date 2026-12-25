@@ -335,6 +335,145 @@ final class ExtractedFolderTests: XCTestCase {
         XCTAssertFalse(records.contains { $0.fileName == "Read me.txt" || $0.fileName == "Project.v1" })
     }
 
+    func testManifestWithManyLargeEntriesFitsTheReadBudget() throws {
+        for count in [1_500, 9_000] {
+            let archive = root.appendingPathComponent("photos-\(count).zip")
+            try writeSparseZIP(entryCount: count, entrySize: 200_000, to: archive)
+            XCTAssertEqual(try ArchiveManifestReader().read(at: archive).entries.count, count)
+        }
+    }
+
+    @MainActor
+    func testDownloadUnfinishedAtLaunchIsOrganizedAfterItsRename() async throws {
+        let partial = root.appendingPathComponent("big.bin.crdownload")
+        let existing = root.appendingPathComponent("existing.txt")
+        try Data("content".utf8).write(to: partial)
+        try Data("existing".utf8).write(to: existing)
+        let (controller, _) = try makeController()
+        defer { controller.stop() }
+        await controller.startWithTestFolder(root)
+
+        let finished = root.appendingPathComponent("big.bin")
+        try FileManager.default.moveItem(at: partial, to: finished)
+        let moved = await waitUntil { !FileManager.default.fileExists(atPath: finished.path) }
+        XCTAssertTrue(moved, controller.statusMessage ?? "")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: existing.path))
+    }
+
+    @MainActor
+    func testTrashedDayFolderDoesNotBlockLaterDownloads() async throws {
+        let (controller, stores) = try makeController()
+        defer { controller.stop() }
+        await controller.startWithTestFolder(root)
+        let day = ArchiveDay(date: Date())
+        let dayFolder = root.appendingPathComponent("Day \(day.encoded)", isDirectory: true)
+
+        let first = root.appendingPathComponent("first.txt")
+        try Data("first".utf8).write(to: first)
+        let firstMoved = await waitUntil { !FileManager.default.fileExists(atPath: first.path) }
+        XCTAssertTrue(firstMoved, controller.statusMessage ?? "")
+        // Rename instead of delete so that the old inode cannot be reused.
+        try FileManager.default.moveItem(at: dayFolder, to: root.appendingPathComponent("Kept by user"))
+
+        let second = root.appendingPathComponent("second.txt")
+        try Data("second".utf8).write(to: second)
+        let secondMoved = await waitUntil { !FileManager.default.fileExists(atPath: second.path) }
+        XCTAssertTrue(secondMoved, controller.statusMessage ?? "")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dayFolder.appendingPathComponent("second.txt").path))
+        let record = await stores.metadata.loadManagedFolders().first { $0.id == day.encoded }
+        XCTAssertEqual(record?.directoryIdentity, FileSystemIdentity.directoryIdentifier(at: dayFolder))
+        let failures = try await stores.history.count(filter: HistoryFilter(outcome: .failed))
+        XCTAssertEqual(failures, 0)
+    }
+
+    @MainActor
+    func testPersistentFailureIsRecordedOnce() async throws {
+        let (controller, stores) = try makeController()
+        defer { controller.stop() }
+        await controller.startWithTestFolder(root)
+        // A folder that belongs to another date is always refused.
+        let dayFolder = root.appendingPathComponent("Day \(ArchiveDay(date: Date()).encoded)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dayFolder, withIntermediateDirectories: true)
+        try DayDropDirectoryOwnershipMarker.mark(dayFolder, dateIdentifier: "2020-01-01")
+        let file = root.appendingPathComponent("stuck.txt")
+        try Data("stuck".utf8).write(to: file)
+
+        // Long enough for the first failure and at least one retry.
+        try await Task.sleep(nanoseconds: 12_000_000_000)
+        let failures = try await stores.history.count(filter: HistoryFilter(outcome: .failed))
+        XCTAssertEqual(failures, 1)
+
+        // The candidate is still alive and recovers once the cause is gone.
+        try FileManager.default.removeItem(at: dayFolder)
+        let moved = await waitUntil { !FileManager.default.fileExists(atPath: file.path) }
+        XCTAssertTrue(moved, controller.statusMessage ?? "")
+    }
+
+    @MainActor
+    func testManualOrganizationHandlesMoreFilesThanMonitorSlots() async throws {
+        let count = DayDropController.maximumActiveMonitors * 2 + 10
+        for index in 0..<count {
+            try Data([1]).write(to: root.appendingPathComponent("file-\(index).txt"))
+        }
+        let (controller, stores) = try makeController()
+        defer { controller.stop() }
+        await controller.startWithTestFolder(root)
+        controller.organizeExistingFiles()
+
+        let root = try XCTUnwrap(self.root)
+        let moved = await waitUntil(timeout: 60) {
+            !((try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []).contains { $0.hasPrefix("file-") }
+        }
+        XCTAssertTrue(moved, controller.statusMessage ?? "")
+        let succeeded = await waitUntilCount(count, in: stores.history)
+        XCTAssertTrue(succeeded)
+    }
+
+    @MainActor
+    private func waitUntilCount(_ count: Int, in history: HistoryStore) async -> Bool {
+        for _ in 0..<50 {
+            if (try? await history.count(filter: HistoryFilter(outcome: .succeeded))) == count { return true }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        return false
+    }
+
+    /// An active controller with delayed organization off and isolated storage.
+    @MainActor
+    private func makeController() throws -> (DayDropController, DayDropControllerStores) {
+        let suite = "DayDrop-Recovery-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let stores = try isolatedStores()
+        return (DayDropController(defaults: defaults, stores: stores), stores)
+    }
+
+    /// Stored entries whose bodies are file holes, so the archive takes little disk space.
+    private func writeSparseZIP(entryCount: Int, entrySize: Int, to url: URL) throws {
+        func little(_ value: Int, _ bytes: Int) -> Data {
+            Data((0..<bytes).map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) })
+        }
+        XCTAssertTrue(FileManager.default.createFile(atPath: url.path, contents: nil))
+        let handle = try FileHandle(forWritingTo: url)
+        defer { try? handle.close() }
+        var directory = Data()
+        var offset = 0
+        for index in 0..<entryCount {
+            let name = Data(String(format: "photo-%05d.jpg", index).utf8)
+            // version, flags, method, time, date, crc, sizes, name length, extra length
+            let common = little(20, 2) + little(0, 2) + little(0, 2) + little(0, 2) + little(0x21, 2)
+                + little(0, 4) + little(entrySize, 4) + little(entrySize, 4) + little(name.count, 2) + little(0, 2)
+            try handle.seek(toOffset: UInt64(offset))
+            try handle.write(contentsOf: little(0x0403_4b50, 4) + common + name)
+            directory += little(0x0201_4b50, 4) + little(20, 2) + common
+                + little(0, 2) + little(0, 2) + little(0, 2) + little(0, 4) + little(offset, 4) + name
+            offset += 30 + name.count + entrySize
+        }
+        try handle.seek(toOffset: UInt64(offset))
+        try handle.write(contentsOf: directory + little(0x0605_4b50, 4) + little(0, 4)
+            + little(entryCount, 2) + little(entryCount, 2) + little(directory.count, 4) + little(offset, 4) + little(0, 2))
+    }
+
     private func isolatedStores() throws -> DayDropControllerStores {
         let storage = root.deletingLastPathComponent().appendingPathComponent(root.lastPathComponent + "-stores")
         return DayDropControllerStores(
@@ -345,8 +484,8 @@ final class ExtractedFolderTests: XCTestCase {
     }
 
     @MainActor
-    private func waitUntil(_ condition: () -> Bool) async -> Bool {
-        let deadline = ProcessInfo.processInfo.systemUptime + 20
+    private func waitUntil(timeout: TimeInterval = 20, _ condition: () -> Bool) async -> Bool {
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
         while ProcessInfo.processInfo.systemUptime < deadline {
             if condition() { return true }
             try? await Task.sleep(nanoseconds: 100_000_000)

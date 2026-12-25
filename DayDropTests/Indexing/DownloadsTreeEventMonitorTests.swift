@@ -31,6 +31,35 @@ final class DownloadsTreeEventMonitorTests: XCTestCase {
         XCTAssertTrue(recorder.didObserveExpectedPath)
         XCTAssertGreaterThan(recorder.latestEventID, 0)
     }
+
+    func testMonitorsCanBeReleasedWhileEventsArrive() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DayDrop-FSEvents-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        for round in 0..<40 {
+            weak var released: DownloadsTreeEventMonitor?
+            try autoreleasepool {
+                let monitor = DownloadsTreeEventMonitor(
+                    rootURL: root,
+                    latency: 0,
+                    callbackQueue: DispatchQueue(label: "com.liuyuhang.DayDropTests.fsevents-release")
+                )
+                released = monitor
+                try monitor.start { _ in }
+                for index in 0..<20 {
+                    try Data([1]).write(to: root.appendingPathComponent("\(round)-\(index)"))
+                }
+                Thread.sleep(forTimeInterval: 0.01)
+                // Half of the rounds rely on deinit instead of an explicit stop.
+                if round.isMultiple(of: 2) { monitor.stop() }
+            }
+            let deadline = Date().addingTimeInterval(2)
+            while released != nil, Date() < deadline { Thread.sleep(forTimeInterval: 0.005) }
+            XCTAssertNil(released)
+        }
+    }
 }
 
 private final class DownloadsTreeEventRecorder: @unchecked Sendable {
